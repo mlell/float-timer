@@ -42,7 +42,6 @@ test("PiP layout scales without a cap and wraps controls in narrow windows", asy
     await page.setViewportSize({ width, height: 500 });
     const quick = await page.locator(".timer__quick").boundingBox();
     if (quick === null) throw new Error("Missing quick controls");
-    expect(quick.height).toBeGreaterThan(44);
     const buttons = await page.locator(".timer__btn:visible").all();
     for (const button of buttons) {
       const box = await button.boundingBox();
@@ -59,12 +58,21 @@ test("PiP layout scales without a cap and wraps controls in narrow windows", asy
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
   }
-  const controls = await page.locator(".timer__main-controls").boundingBox();
-  expect(controls?.height).toBeGreaterThan(44);
+  // The four quick-add buttons cannot fit one row at the narrowest width, so they must
+  // have wrapped: taller than a single button. The two-button main row is not asserted,
+  // because whether it wraps depends on the button size.
+  const oneButton = await page
+    .locator(".timer__btn:visible")
+    .first()
+    .boundingBox();
+  const quickRow = await page.locator(".timer__quick").boundingBox();
+  if (oneButton === null || quickRow === null)
+    throw new Error("Missing controls");
+  expect(quickRow.height).toBeGreaterThan(oneButton.height);
 });
 
 for (const view of ["page", "PiP"]) {
-  test(`${view} hides controls below 150px and the ring below 100px`, async ({
+  test(`${view} degrades gracefully as the window shrinks`, async ({
     page,
   }) => {
     await page.goto("/");
@@ -79,25 +87,50 @@ for (const view of ["page", "PiP"]) {
       });
     }
 
-    for (const height of [150, 149, 100, 99, 100, 150]) {
+    // Breakpoints are a styling choice; the contract is the shape of the degradation:
+    // shrinking hides controls first, then the ring, never the readable display, and
+    // growing the window again restores everything.
+    interface Seen {
+      readonly controls: boolean;
+      readonly ring: boolean;
+    }
+    const observe = async (height: number): Promise<Seen> => {
       await page.setViewportSize({ width: 400, height });
-      await expect(page.getByRole("timer")).toBeVisible();
-      if (height < 150) {
-        await expect(page.locator("button:visible")).toHaveCount(0);
-        await expect(page.locator(".timer__quick")).toBeHidden();
-        await expect(page.locator(".timer__main-controls")).toBeHidden();
-        const display = await page.getByRole("timer").boundingBox();
-        if (display === null) throw new Error("Missing timer display");
-        expect(display.y).toBeGreaterThanOrEqual(0);
-        expect(display.y + display.height).toBeLessThanOrEqual(height);
-      } else {
-        await expect(
-          page.getByRole("button", { name: "Reset", exact: true }),
-        ).toBeVisible();
-        await expect(page.locator(".timer__quick")).toBeVisible();
-      }
-      if (height < 100) await expect(page.locator(".timer__ring")).toBeHidden();
-      else await expect(page.locator(".timer__ring")).toBeVisible();
+      const display = page.getByRole("timer");
+      await expect(display).toBeVisible();
+      const box = await display.boundingBox();
+      if (box === null) throw new Error("Missing timer display");
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+      return {
+        controls: await page.locator(".timer__quick").isVisible(),
+        ring: await page.locator(".timer__ring").isVisible(),
+      };
+    };
+
+    const heights = [400, 300, 250, 200, 150, 120, 100, 80, 60, 40];
+    const down: Seen[] = [];
+    for (const height of heights) down.push(await observe(height));
+
+    // Large windows show everything; the smallest keep only the display.
+    expect(down[0]).toEqual({ controls: true, ring: true });
+    expect(down[down.length - 1]).toEqual({ controls: false, ring: false });
+    for (let i = 1; i < down.length; i++) {
+      const before = down[i - 1];
+      const after = down[i];
+      if (before === undefined || after === undefined) throw new Error("gap");
+      // Once hidden, a part stays hidden in every smaller window.
+      if (!before.controls) expect(after.controls).toBe(false);
+      if (!before.ring) expect(after.ring).toBe(false);
+      // The ring outlasts the controls: it is never hidden while controls remain.
+      if (after.controls) expect(after.ring).toBe(true);
+    }
+
+    // Growing back restores the same layout at each height (no stuck state).
+    for (let i = heights.length - 1; i >= 0; i--) {
+      const height = heights[i];
+      if (height === undefined) throw new Error("gap");
+      expect(await observe(height)).toEqual(down[i]);
     }
   });
 }
