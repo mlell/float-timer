@@ -38,7 +38,7 @@ const floating = new FloatManager(
   (h) => mountFace(h, store, beeper, floatButton),
   ticker,
   window,
-  new VideoPip(store),
+  new VideoPip(store, document, beeper),
 );
 bindFloatControl(
   floatButton,

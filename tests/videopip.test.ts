@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 /** Exercises video PiP capability selection, gesture retry, rendering and resource ownership. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isVideoPipSupported, VideoPip } from "../src/float/videopip";
+import {
+  type BeepSource,
+  isVideoPipSupported,
+  VideoPip,
+} from "../src/float/videopip";
 import { createStore } from "../src/store";
 import { epoch } from "../src/timer";
 
@@ -13,7 +17,15 @@ const context = {
   fillText: vi.fn(),
 };
 const stop = vi.fn();
-const stream = { getTracks: () => [{ stop }] };
+const canvasTrack = { stop };
+// Mirrors MediaStream: addTrack makes the track visible through getTracks.
+const added: unknown[] = [];
+const stream = {
+  getTracks: () => [canvasTrack, ...added],
+  addTrack: vi.fn((track: unknown) => {
+    added.push(track);
+  }),
+};
 const request = vi.fn(() => Promise.resolve({ width: 320, height: 320 }));
 const exit = vi.fn(() => Promise.resolve());
 const capture = vi.fn(() => stream);
@@ -30,9 +42,28 @@ function property(target: object, name: string, value: unknown): void {
   });
 }
 
-function setup() {
+const beepStop = vi.fn();
+const beepTrack = { stop: beepStop };
+const beepStream = {
+  getAudioTracks: () => [beepTrack],
+  getTracks: () => [beepTrack],
+};
+
+function makeAudio(result: unknown = beepStream) {
+  const calls: string[] = [];
+  const audio = {
+    unlock: vi.fn(() => {
+      calls.push("unlock");
+    }),
+    // The structural test double is the validated boundary for MediaStream.
+    captureStream: vi.fn(() => result as MediaStream | null),
+  } satisfies BeepSource;
+  return { audio, calls };
+}
+
+function setup(audio: BeepSource | null = null) {
   const store = createStore(() => epoch(Date.now()));
-  const pip = new VideoPip(store);
+  const pip = new VideoPip(store, document, audio);
   instances.push(pip);
   return { store, pip };
 }
@@ -53,6 +84,7 @@ beforeEach(() => {
     ],
   });
   vi.clearAllMocks();
+  added.length = 0;
   request.mockReset().mockResolvedValue({ width: 320, height: 320 });
   play.mockReset().mockResolvedValue();
   property(HTMLCanvasElement.prototype, "captureStream", capture);
@@ -239,6 +271,50 @@ describe("video PiP", () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(await pip.open(onClose)).toEqual({ ok: true });
     expect(capture).toHaveBeenCalledTimes(2);
+  });
+
+  it("unlocks audio synchronously before awaiting play", async () => {
+    const { audio, calls } = makeAudio();
+    play.mockImplementationOnce(() => {
+      calls.push("play");
+      return Promise.resolve();
+    });
+    const { pip } = setup(audio);
+    const opening = pip.open(vi.fn());
+    expect(calls).toEqual(["unlock", "play"]);
+    await opening;
+    expect(audio.unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds the beep track to the stream and unmutes the video", async () => {
+    const { audio } = makeAudio();
+    const { pip } = setup(audio);
+    await pip.open(vi.fn());
+    expect(stream.addTrack).toHaveBeenCalledWith(beepTrack);
+    expect(document.querySelector("video")?.muted).toBe(false);
+  });
+
+  it.each([
+    ["captureStream returns null", () => makeAudio(null).audio],
+    [
+      "the stream has no audio track",
+      () => makeAudio({ getAudioTracks: () => [], getTracks: () => [] }).audio,
+    ],
+    ["no audio source is given", () => null],
+  ])("keeps the video muted when %s", async (_name, source) => {
+    const { pip } = setup(source());
+    await pip.open(vi.fn());
+    expect(stream.addTrack).not.toHaveBeenCalled();
+    expect(document.querySelector("video")?.muted).toBe(true);
+  });
+
+  it("stops canvas tracks but never the shared beep track", async () => {
+    const { audio } = makeAudio();
+    const { pip } = setup(audio);
+    await pip.open(vi.fn());
+    pip.close();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(beepStop).not.toHaveBeenCalled();
   });
 
   it("exits its own video PiP and disposes subscriptions idempotently", async () => {

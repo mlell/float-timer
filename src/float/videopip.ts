@@ -4,6 +4,8 @@
  * Owns playback, background refreshes, browser-close listeners and stream cleanup.
  * Keeps playback prepared after an activation failure so the next click can
  * request PiP synchronously, without consuming its gesture in video.play().
+ * Carries the shared beep audio track on the unmuted video, because WebKit
+ * suspends a backgrounded page's AudioContext but keeps PiP media playing.
  */
 import type { Store } from "../store";
 import { TEXT } from "../texts";
@@ -28,6 +30,17 @@ export interface VideoPipController {
   dispose(): void;
 }
 
+/**
+ * Beep audio provider the PiP video borrows. Structural so tests and other
+ * implementers need not depend on the Web Audio based Beeper class.
+ */
+export interface BeepSource {
+  /** Creates or resumes the audio context; only effective inside a user gesture. */
+  unlock(): void;
+  /** @returns the shared stream with one beep audio track, or null when unavailable. */
+  captureStream(): MediaStream | null;
+}
+
 function supportsPip(doc: Document, video: PipVideo): boolean {
   return (
     (doc.pictureInPictureEnabled &&
@@ -48,6 +61,8 @@ export function isVideoPipSupported(doc: Document = document): boolean {
 interface Session {
   readonly video: PipVideo;
   readonly stream: MediaStream;
+  /** Canvas tracks only; the beep track belongs to the Beeper and outlives sessions. */
+  readonly ownedTracks: readonly MediaStreamTrack[];
   readonly release: () => void;
   ready: boolean;
   entered: boolean;
@@ -61,10 +76,15 @@ export class VideoPip implements VideoPipController {
   constructor(
     private readonly store: Store,
     private readonly doc: Document = document,
+    private readonly audio: BeepSource | null = null,
   ) {}
 
   /** @returns success once PiP opens, or a failure allowing the page to explain a retry. */
   async open(onClose: () => void): Promise<VideoPipResult> {
+    // open() runs inside the Float click's user activation, the only place the
+    // AudioContext can be created/resumed. It must exist before prepare() asks
+    // for its stream, and precede video.play(), the first await.
+    this.audio?.unlock();
     if (!isVideoPipSupported(this.doc)) {
       return { ok: false, reason: "unsupported" };
     }
@@ -116,7 +136,7 @@ export class VideoPip implements VideoPipController {
     this.exit(session.video);
     session.video.pause();
     session.video.srcObject = null;
-    for (const track of session.stream.getTracks()) track.stop();
+    for (const track of session.ownedTracks) track.stop();
     session.video.remove();
   }
 
@@ -258,7 +278,6 @@ export class VideoPip implements VideoPipController {
       }
     };
     const video: PipVideo = this.doc.createElement("video");
-    video.muted = true;
     video.autoplay = true;
     video.playsInline = true;
     video.setAttribute("aria-hidden", "true");
@@ -272,6 +291,13 @@ export class VideoPip implements VideoPipController {
       video.remove();
       throw error;
     }
+    const ownedTracks = stream.getTracks();
+    const beepTracks = this.audio?.captureStream()?.getAudioTracks() ?? [];
+    // A playing media element is what WebKit keeps alive while backgrounded in
+    // PiP; a Web Audio context alone is suspended. Without a beep track the
+    // video stays muted so it makes no sound of its own.
+    for (const track of beepTracks) stream.addTrack(track);
+    video.muted = beepTracks.length === 0;
     const onLeave = (): void => {
       const notify = this.onClose;
       this.close();
@@ -311,6 +337,7 @@ export class VideoPip implements VideoPipController {
     const session: Session = {
       video,
       stream,
+      ownedTracks,
       ready: false,
       entered: false,
       release: () => {

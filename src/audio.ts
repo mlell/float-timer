@@ -10,7 +10,10 @@
  *   gesture, so the context must already be running by then.
  * - Own the mute preference and make `beep()` a silent no-op when muted or when
  *   audio is unavailable; completion stays visible either way (see `view.ts`).
- * - Release the context in an idempotent `dispose()`.
+ * - Mirror the beep into a MediaStream (`captureStream()`) so a muted `<video>`
+ *   in Picture-in-Picture can carry it as an audio track; iPad Safari suspends
+ *   the page's own context while the PiP window is shown, but media elements keep playing.
+ * - Release the context and its stream tracks in an idempotent `dispose()`.
  */
 
 // Webkit-prefixed constructor still exists on older Safari.
@@ -33,6 +36,7 @@ const RAMP_SECONDS = 0.01;
 export class Beeper {
   private readonly win: AudioHost;
   private context: AudioContext | null = null;
+  private destination: MediaStreamAudioDestinationNode | null = null;
   private isMuted = false;
   private disposed = false;
 
@@ -72,12 +76,39 @@ export class Beeper {
   }
 
   /**
+   * Returns the single shared MediaStream with one audio track that carries the beep
+   * tones, or null when unavailable (before `unlock()`, after `dispose()`, or when the
+   * browser lacks `createMediaStreamDestination`). Never creates the context itself,
+   * because context creation must stay inside a user gesture.
+   */
+  captureStream(): MediaStream | null {
+    if (this.disposed) return null;
+    const ctx = this.context;
+    if (ctx === null) return null;
+    if (this.destination === null) {
+      // Older browsers may lack the factory; the beep then simply stays on the speakers.
+      if (typeof ctx.createMediaStreamDestination !== "function") return null;
+      try {
+        this.destination = ctx.createMediaStreamDestination();
+      } catch {
+        return null;
+      }
+    }
+    return this.destination.stream;
+  }
+
+  /**
    * Plays the completion pattern (three short tones). No-op while muted, before
    * `unlock()`, or when audio is unavailable.
    */
   beep(): void {
     const ctx = this.context;
     if (this.isMuted || ctx === null || this.disposed) return;
+    if (ctx.state !== "running") {
+      // A context suspended by the browser would queue the tones until the page returns
+      // to the foreground. resume() may reject outside a gesture; that is not actionable.
+      ctx.resume().catch(() => undefined);
+    }
 
     const start = ctx.currentTime;
     for (let i = 0; i < BEEP_COUNT; i++) {
@@ -93,6 +124,7 @@ export class Beeper {
       gain.gain.linearRampToValueAtTime(0, t1);
       oscillator.connect(gain);
       gain.connect(ctx.destination);
+      if (this.destination !== null) gain.connect(this.destination);
       oscillator.start(t0);
       oscillator.stop(t1);
     }
@@ -104,6 +136,10 @@ export class Beeper {
     this.disposed = true;
     const ctx = this.context;
     this.context = null;
+    // Stopping the tracks ends the PiP video's audio; the stream itself is garbage once unreferenced.
+    for (const track of this.destination?.stream.getTracks() ?? [])
+      track.stop();
+    this.destination = null;
     // close() rejects if the context is already closed; teardown must not surface that.
     ctx?.close().catch(() => undefined);
   }
