@@ -33,6 +33,16 @@ const BEEP_COUNT = 3;
 /** Short ramp at both ends prevents the audible click of an abruptly started/stopped oscillator. */
 const RAMP_SECONDS = 0.01;
 
+/**
+ * Asks the browser to run a context that is not running. Checks `!== "running"`
+ * rather than `=== "suspended"` because iOS Safari reports "interrupted" after
+ * backgrounding, which also needs a resume. resume() rejects outside a user gesture;
+ * the next gesture retries, so the rejection is not actionable.
+ */
+function resumeIfNotRunning(ctx: AudioContext): void {
+  if (ctx.state !== "running") ctx.resume().catch(() => undefined);
+}
+
 export class Beeper {
   private readonly win: AudioHost;
   private context: AudioContext | null = null;
@@ -69,10 +79,7 @@ export class Beeper {
         return;
       }
     }
-    if (this.context.state === "suspended") {
-      // resume() rejects when not in a gesture; the next click retries, so the error is not actionable.
-      this.context.resume().catch(() => undefined);
-    }
+    resumeIfNotRunning(this.context);
   }
 
   /**
@@ -104,11 +111,9 @@ export class Beeper {
   beep(): void {
     const ctx = this.context;
     if (this.isMuted || ctx === null || this.disposed) return;
-    if (ctx.state !== "running") {
-      // A context suspended by the browser would queue the tones until the page returns
-      // to the foreground. resume() may reject outside a gesture; that is not actionable.
-      ctx.resume().catch(() => undefined);
-    }
+    // A context suspended by the browser would queue the tones until the page returns
+    // to the foreground.
+    resumeIfNotRunning(ctx);
 
     const start = ctx.currentTime;
     for (let i = 0; i < BEEP_COUNT; i++) {

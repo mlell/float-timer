@@ -88,6 +88,17 @@ describe("Beeper", () => {
     expect(ctx.resume).toHaveBeenCalledTimes(1);
   });
 
+  it("resumes an interrupted context (iOS backgrounding) on unlock", () => {
+    const beeper = new Beeper(makeWin());
+    beeper.unlock();
+    const ctx = StubContext.instances[0];
+    if (!ctx) throw new Error("no context");
+    // "interrupted" is WebKit-specific and absent from the DOM lib's state union.
+    Reflect.set(ctx, "state", "interrupted");
+    beeper.unlock();
+    expect(ctx.resume).toHaveBeenCalledTimes(1);
+  });
+
   it("does not throw when resume rejects", async () => {
     const beeper = new Beeper(makeWin());
     beeper.unlock();
