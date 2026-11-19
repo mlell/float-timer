@@ -67,7 +67,7 @@ Remote references reviewed:
 | Local state | Small versioned localStorage record | Sufficient for one timer and preferences; IndexedDB is unnecessary initially. |
 | Offline | Service worker and Cache Storage | Precaches the complete application shell. |
 | Installation | Web app manifest, PNG icons, and maskable icon | Supports standalone installation where offered. |
-| Sound | Web Audio oscillator | No downloaded audio or offline sound asset required. |
+| Sound | Web Audio oscillator; synthesized WAV on an `<audio>` element while video PiP is shown | No downloaded audio or offline sound asset required. iPad Safari suspends the page's `AudioContext` during video PiP, while a media element primed by an earlier gesture can still play. |
 | Tests | Vitest (with v8 coverage) for timer logic; Playwright for page/offline flows | Keeps timing tests deterministic and browser checks repeatable. |
 
 Do not add a UI framework, Electron, a database, Workbox, or a dedicated timing worker unless a demonstrated need appears. PiP needs real-browser manual checks in addition to automation.
@@ -151,6 +151,7 @@ The following are proposed defaults, not additional confirmed user requirements:
 - Support zoom, narrow windows, mobile safe areas, high contrast, and reduced motion. Do not use ring color alone to communicate completion.
 - Announce start, pause, and completion without a screen-reader announcement every second. The canvas fallback is visual-only, so the accessible main-page timer remains available.
 - Initialize or resume audio during a user gesture and offer mute. Completion must remain visible when autoplay restrictions, OS mute, or unavailable audio prevent sound.
+- Prepare the audio paths inside a user gesture: create/resume the `AudioContext` and bless the `<audio>` element with a silent play/pause. While video PiP is shown, route the completion sound through the media element rather than the `AudioContext`; Tomodoro offers no precedent (it has no completion sound, and its white noise uses a plain `AudioContext`). Which route plays on iPad Safari is an implementation-time validation task.
 - Browser notifications are optional and can be deferred. If added, request permission only after an explicit opt-in; denial must not break the timer, and notifications must not be presented as scheduled closed-app alarms.
 - Keep user state on-device, with no account or network submission. Render any future user-supplied labels as text rather than HTML.
 

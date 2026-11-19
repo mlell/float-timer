@@ -1,5 +1,5 @@
 /**
- * Audio: completion beep through Web Audio, owned by a single `Beeper`.
+ * Audio: completion beep through Web Audio or a media element, owned by a single `Beeper`.
  *
  * Responsibilities:
  * - Create/resume the `AudioContext` lazily from a user gesture, because
@@ -10,11 +10,16 @@
  *   gesture, so the context must already be running by then.
  * - Own the mute preference and make `beep()` a silent no-op when muted or when
  *   audio is unavailable; completion stays visible either way (see `view.ts`).
- * - Mirror the beep into a MediaStream (`captureStream()`) so a muted `<video>`
- *   in Picture-in-Picture can carry it as an audio track; iPad Safari suspends
- *   the page's own context while the PiP window is shown, but media elements keep playing.
- * - Release the context and its stream tracks in an idempotent `dispose()`.
+ * - Play the beep through a primed `<audio>` element (WAV from `wav.ts`) while
+ *   `setPreferMediaElement(true)` is active. iPad Safari suspends the page's
+ *   `AudioContext` while Picture-in-Picture is shown and cannot resume it
+ *   outside a gesture, but a media element unlocked by an earlier gesture can
+ *   still `play()` from a timer callback.
+ * - Mirror the beep into a MediaStream (`captureStream()`) so a `<video>` in
+ *   Picture-in-Picture can carry it as an audio track.
+ * - Release the context, element and stream tracks in an idempotent `dispose()`.
  */
+import { renderBeepWav, type TonePattern } from "./wav";
 
 // Webkit-prefixed constructor still exists on older Safari.
 type AudioContextCtor = new () => AudioContext;
@@ -22,6 +27,42 @@ type AudioContextCtor = new () => AudioContext;
 export interface AudioHost {
   readonly AudioContext?: AudioContextCtor | undefined;
   readonly webkitAudioContext?: AudioContextCtor | undefined;
+}
+
+/** The slice of `HTMLAudioElement` the Beeper drives; structural so tests need no DOM. */
+export interface BeepElement {
+  src: string;
+  currentTime: number;
+  volume: number;
+  load?(): void;
+  /** Pre-promise WebKit and jsdom return nothing, hence `undefined` in the type. */
+  play(): Promise<void> | undefined;
+  pause(): void;
+}
+
+/** Creates the media element and its object URL; injectable so tests can stub both. */
+export interface MediaElementFactory {
+  create(wav: Uint8Array<ArrayBuffer>): {
+    element: BeepElement;
+    release(): void;
+  };
+}
+
+function browserMediaElementFactory(): MediaElementFactory {
+  return {
+    create(wav) {
+      const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+      const element = new Audio(url);
+      element.preload = "auto";
+      return {
+        element,
+        release: () => {
+          element.pause();
+          URL.revokeObjectURL(url);
+        },
+      };
+    },
+  };
 }
 
 /** Classtimer's original completion tone: 800 Hz sine, gain 0.3. */
@@ -33,6 +74,16 @@ const BEEP_COUNT = 3;
 /** Short ramp at both ends prevents the audible click of an abruptly started/stopped oscillator. */
 const RAMP_SECONDS = 0.01;
 
+/** One definition of the tone pattern keeps the oscillator and WAV renditions identical. */
+const PATTERN: TonePattern = {
+  frequencyHz: FREQUENCY_HZ,
+  gain: GAIN,
+  toneSeconds: BEEP_SECONDS,
+  gapSeconds: BEEP_GAP_SECONDS,
+  count: BEEP_COUNT,
+  rampSeconds: RAMP_SECONDS,
+};
+
 /**
  * Asks the browser to run a context that is not running. Checks `!== "running"`
  * rather than `=== "suspended"` because iOS Safari reports "interrupted" after
@@ -43,15 +94,45 @@ function resumeIfNotRunning(ctx: AudioContext): void {
   if (ctx.state !== "running") ctx.resume().catch(() => undefined);
 }
 
+/**
+ * Starts playback and runs `done` once it settled either way. Tolerates engines
+ * where `play()` returns nothing (pre-promise WebKit, jsdom) or throws
+ * synchronously; sound is optional, so neither may surface.
+ */
+function settle(element: BeepElement, done: () => void): void {
+  try {
+    const result = element.play();
+    if (result === undefined) done();
+    else result.then(done, done);
+  } catch {
+    done();
+  }
+}
+
 export class Beeper {
   private readonly win: AudioHost;
   private context: AudioContext | null = null;
   private destination: MediaStreamAudioDestinationNode | null = null;
   private isMuted = false;
   private disposed = false;
+  private readonly mediaFactory: MediaElementFactory;
+  private media: { element: BeepElement; release(): void } | null = null;
+  private mediaPreferred = false;
 
-  constructor(win: AudioHost = window) {
+  constructor(
+    win: AudioHost = window,
+    mediaFactory: MediaElementFactory = browserMediaElementFactory(),
+  ) {
     this.win = win;
+    this.mediaFactory = mediaFactory;
+  }
+
+  /**
+   * Routes `beep()` through the primed media element instead of the AudioContext.
+   * Enabled while video PiP is shown, because WebKit suspends the context then.
+   */
+  setPreferMediaElement(prefer: boolean): void {
+    this.mediaPreferred = prefer;
   }
 
   get muted(): boolean {
@@ -69,6 +150,7 @@ export class Beeper {
    */
   unlock(): void {
     if (this.disposed) return;
+    this.primeMediaElement();
     if (this.context === null) {
       const Ctor = this.win.AudioContext ?? this.win.webkitAudioContext;
       if (Ctor === undefined) return;
@@ -80,6 +162,41 @@ export class Beeper {
       }
     }
     resumeIfNotRunning(this.context);
+  }
+
+  /**
+   * iOS only allows later programmatic `play()` on a media element that was
+   * played once inside a user gesture. Playing it silently and pausing right
+   * away "blesses" it without an audible blip.
+   */
+  private primeMediaElement(): void {
+    // One blessing per element is enough, and repeating it on every click could
+    // cut off a beep that is playing.
+    if (this.media !== null) return;
+    try {
+      this.media = this.mediaFactory.create(renderBeepWav(PATTERN));
+    } catch {
+      // Sound is optional; the Web Audio path still works.
+      return;
+    }
+    const element = this.media.element;
+    element.volume = 0;
+    const restore = (): void => {
+      element.pause();
+      element.currentTime = 0;
+      element.volume = 1;
+    };
+    settle(element, restore);
+  }
+
+  private beepWithMediaElement(): boolean {
+    const element = this.media?.element;
+    if (element === undefined) return false;
+    element.pause();
+    element.currentTime = 0;
+    element.volume = 1;
+    settle(element, () => undefined);
+    return true;
   }
 
   /**
@@ -109,8 +226,10 @@ export class Beeper {
    * `unlock()`, or when audio is unavailable.
    */
   beep(): void {
+    if (this.isMuted || this.disposed) return;
+    if (this.mediaPreferred && this.beepWithMediaElement()) return;
     const ctx = this.context;
-    if (this.isMuted || ctx === null || this.disposed) return;
+    if (ctx === null) return;
     // A context suspended by the browser would queue the tones until the page returns
     // to the foreground.
     resumeIfNotRunning(ctx);
@@ -145,6 +264,8 @@ export class Beeper {
     for (const track of this.destination?.stream.getTracks() ?? [])
       track.stop();
     this.destination = null;
+    this.media?.release();
+    this.media = null;
     // close() rejects if the context is already closed; teardown must not surface that.
     ctx?.close().catch(() => undefined);
   }

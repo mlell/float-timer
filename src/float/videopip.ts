@@ -39,6 +39,12 @@ export interface BeepSource {
   unlock(): void;
   /** @returns the shared stream with one beep audio track, or null when unavailable. */
   captureStream(): MediaStream | null;
+  /**
+   * Switches beeping to a media element while PiP is shown: WebKit suspends the
+   * AudioContext then, and the audio track of the video stays silent unless
+   * the context renders.
+   */
+  setPreferMediaElement(prefer: boolean): void;
 }
 
 function supportsPip(doc: Document, video: PipVideo): boolean {
@@ -116,6 +122,7 @@ export class VideoPip implements VideoPipController {
         return { ok: false, reason: "error" };
       }
       session.entered = true;
+      this.audio?.setPreferMediaElement(true);
       return { ok: true };
     } catch (error) {
       if (error instanceof DOMException && error.name === "NotAllowedError") {
@@ -132,6 +139,7 @@ export class VideoPip implements VideoPipController {
     this.session = null;
     this.onClose = null;
     if (session === null) return;
+    this.audio?.setPreferMediaElement(false);
     session.release();
     this.exit(session.video);
     session.video.pause();
@@ -204,6 +212,7 @@ export class VideoPip implements VideoPipController {
         if (finished || video.webkitPresentationMode !== "picture-in-picture")
           return;
         session.entered = true;
+        if (this.session === session) this.audio?.setPreferMediaElement(true);
         // WebKit queues entry without returning a promise. Keep this observer
         // separate from session cleanup so a cancelled request cannot enter orphaned PiP.
         if (this.session !== session) this.exit(video);

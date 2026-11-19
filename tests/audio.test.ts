@@ -244,3 +244,100 @@ describe("Beeper", () => {
     expect(ctx?.resume).not.toHaveBeenCalled();
   });
 });
+
+describe("Beeper media element path", () => {
+  function makeMedia() {
+    const element = {
+      src: "",
+      currentTime: 5,
+      volume: 1,
+      play: vi.fn(() => Promise.resolve()),
+      pause: vi.fn(),
+    };
+    const release = vi.fn();
+    const create = vi.fn(() => ({ element, release }));
+    return { element, release, factory: { create } };
+  }
+
+  it("primes the element once, silently, inside unlock", async () => {
+    const { element, factory } = makeMedia();
+    const volumes: number[] = [];
+    element.play.mockImplementation(() => {
+      volumes.push(element.volume);
+      return Promise.resolve();
+    });
+    const beeper = new Beeper(makeWin(), factory);
+    beeper.unlock();
+    beeper.unlock();
+    await Promise.resolve();
+    expect(factory.create).toHaveBeenCalledTimes(1);
+    expect(volumes).toEqual([0]);
+    expect(element.pause).toHaveBeenCalledTimes(1);
+    expect(element.volume).toBe(1);
+    expect(element.currentTime).toBe(0);
+  });
+
+  it("restores the volume when priming is rejected", async () => {
+    const { element, factory } = makeMedia();
+    element.play.mockRejectedValueOnce(new Error("no gesture"));
+    new Beeper(makeWin(), factory).unlock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(element.volume).toBe(1);
+  });
+
+  it("beeps through the element instead of the context when preferred", async () => {
+    const { element, factory } = makeMedia();
+    const beeper = new Beeper(makeWin(), factory);
+    beeper.unlock();
+    await Promise.resolve();
+    element.play.mockClear();
+    beeper.setPreferMediaElement(true);
+    beeper.beep();
+    expect(element.play).toHaveBeenCalledTimes(1);
+    expect(element.currentTime).toBe(0);
+    expect(StubContext.instances[0]?.oscillators).toHaveLength(0);
+  });
+
+  it("uses Web Audio when the element is not preferred", () => {
+    const { element, factory } = makeMedia();
+    const beeper = new Beeper(makeWin(), factory);
+    beeper.unlock();
+    element.play.mockClear();
+    beeper.beep();
+    expect(element.play).not.toHaveBeenCalled();
+    expect(StubContext.instances[0]?.oscillators).toHaveLength(3);
+  });
+
+  it("stays silent through the element while muted", () => {
+    const { element, factory } = makeMedia();
+    const beeper = new Beeper(makeWin(), factory);
+    beeper.unlock();
+    element.play.mockClear();
+    beeper.setPreferMediaElement(true);
+    beeper.setMuted(true);
+    beeper.beep();
+    expect(element.play).not.toHaveBeenCalled();
+  });
+
+  it("falls back to Web Audio when no element exists", () => {
+    const beeper = new Beeper(makeWin(), {
+      create: () => {
+        throw new Error("no Audio");
+      },
+    });
+    beeper.unlock();
+    beeper.setPreferMediaElement(true);
+    beeper.beep();
+    expect(StubContext.instances[0]?.oscillators).toHaveLength(3);
+  });
+
+  it("releases the element on dispose", () => {
+    const { release, factory } = makeMedia();
+    const beeper = new Beeper(makeWin(), factory);
+    beeper.unlock();
+    beeper.dispose();
+    beeper.dispose();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+});

@@ -57,6 +57,7 @@ function makeAudio(result: unknown = beepStream) {
     }),
     // The structural test double is the validated boundary for MediaStream.
     captureStream: vi.fn(() => result as MediaStream | null),
+    setPreferMediaElement: vi.fn(),
   } satisfies BeepSource;
   return { audio, calls };
 }
@@ -306,6 +307,25 @@ describe("video PiP", () => {
     await pip.open(vi.fn());
     expect(stream.addTrack).not.toHaveBeenCalled();
     expect(document.querySelector("video")?.muted).toBe(true);
+  });
+
+  it("prefers the media element beep only while PiP is entered", async () => {
+    const { audio } = makeAudio();
+    const { pip } = setup(audio);
+    await pip.open(vi.fn());
+    expect(audio.setPreferMediaElement).toHaveBeenLastCalledWith(true);
+    pip.close();
+    expect(audio.setPreferMediaElement).toHaveBeenLastCalledWith(false);
+  });
+
+  it("does not prefer the media element when PiP entry fails", async () => {
+    const { audio } = makeAudio();
+    request.mockRejectedValueOnce(
+      new DOMException("blocked", "NotAllowedError"),
+    );
+    const { pip } = setup(audio);
+    await pip.open(vi.fn());
+    expect(audio.setPreferMediaElement).not.toHaveBeenCalledWith(true);
   });
 
   it("stops canvas tracks but never the shared beep track", async () => {
