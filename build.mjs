@@ -3,6 +3,7 @@
 // single file (e.g. opened from disk or attached to an email) without a web server.
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 
 const STANDALONE = process.argv.includes("--standalone");
@@ -11,7 +12,11 @@ const STANDALONE = process.argv.includes("--standalone");
 const CSS_LINK = '<link rel="stylesheet" href="./styles.css">';
 const JS_SCRIPT = '<script type="module" src="./main.js"></script>';
 
+// Placeholder in index.html that is replaced by the short commit hash of the build.
+const COMMIT_PLACEHOLDER = "__COMMIT__";
+
 await mkdir("dist", { recursive: true });
+const commit = shortCommit();
 
 const result = await build({
   entryPoints: ["src/main.ts"],
@@ -31,7 +36,7 @@ if (STANDALONE) {
   if (js === undefined) {
     throw new Error("esbuild produced no output in standalone mode");
   }
-  const html = await readFile("index.html", "utf8");
+  const html = stampCommit(await readFile("index.html", "utf8"));
   const css = await readFile("src/styles.css", "utf8");
   const withCss = replaceExactlyOnce(html, CSS_LINK, `<style>\n${css}</style>`);
   // Escaping "</script" prevents the inlined bundle from closing its own tag early.
@@ -43,7 +48,10 @@ if (STANDALONE) {
   );
   await writeFile("dist/timer.html", standalone);
 } else {
-  await copyFile("index.html", "dist/index.html");
+  await writeFile(
+    "dist/index.html",
+    stampCommit(await readFile("index.html", "utf8")),
+  );
   await copyFile("src/styles.css", "dist/styles.css");
   // A content-derived version keeps each cached shell consistent across releases.
   const assets = ["index.html", "main.js", "styles.css"];
@@ -62,6 +70,28 @@ if (STANDALONE) {
       APP_ASSETS: JSON.stringify(assets),
     },
   });
+}
+
+// Returns the 7-character commit hash, or "unknown" when git metadata is unavailable
+// (e.g. building from a source tarball). CI's GITHUB_SHA wins so the stamp matches the
+// deployed commit even if the checkout is shallow or detached.
+function shortCommit() {
+  const fromCi = process.env.GITHUB_SHA;
+  if (fromCi) {
+    return fromCi.slice(0, 7);
+  }
+  try {
+    return execFileSync("git", ["rev-parse", "--short=7", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return "unknown";
+  }
+}
+
+function stampCommit(html) {
+  return replaceExactlyOnce(html, COMMIT_PLACEHOLDER, commit);
 }
 
 function replaceExactlyOnce(source, needle, replacement) {
