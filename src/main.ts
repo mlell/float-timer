@@ -30,7 +30,7 @@ const store = createStore(() => epoch(Date.now()));
 const beeper = new Beeper();
 
 // Intentionally never disposed: these live exactly as long as the page, and the
-// browser reclaims listeners, frames and the AudioContext on unload. Disposing on
+// browser reclaims listeners, frames and the media element on unload. Disposing on
 // `pagehide` would also break back/forward-cache restores (`event.persisted`).
 const ticker = new Ticker(store);
 const floating = new FloatManager(

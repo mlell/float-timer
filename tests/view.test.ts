@@ -91,8 +91,8 @@ function clickByLabel(text: string): void {
 beforeEach(() => {
   now = 1_000_000;
   store = createStore((): Epoch => epoch(now));
-  // jsdom has no AudioContext, and its media elements are unimplemented stubs, so the
-  // Beeper gets an inert element factory and only calls are observed.
+  // jsdom media elements are unimplemented stubs, so the Beeper gets an inert
+  // element factory and only calls are observed.
   beeper = new Beeper(window, {
     create: () => ({
       element: {

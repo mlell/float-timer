@@ -4,8 +4,8 @@
  * Owns playback, background refreshes, browser-close listeners and stream cleanup.
  * Keeps playback prepared after an activation failure so the next click can
  * request PiP synchronously, without consuming its gesture in video.play().
- * Carries the shared beep audio track on the unmuted video, because WebKit
- * suspends a backgrounded page's AudioContext but keeps PiP media playing.
+ * Carries only the canvas video track. Completion audio is played by the
+ * independently primed media element owned by `Beeper`.
  */
 import type { Store } from "../store";
 import { TEXT } from "../texts";
@@ -30,21 +30,10 @@ export interface VideoPipController {
   dispose(): void;
 }
 
-/**
- * Beep audio provider the PiP video borrows. Structural so tests and other
- * implementers need not depend on the Web Audio based Beeper class.
- */
+/** Audio provider used to prime completion playback during PiP entry. */
 export interface BeepSource {
-  /** Creates or resumes the audio context; only effective inside a user gesture. */
+  /** Primes the shared media element; only effective inside a user gesture. */
   unlock(): void;
-  /** @returns the shared stream with one beep audio track, or null when unavailable. */
-  captureStream(): MediaStream | null;
-  /**
-   * Switches beeping to a media element while PiP is shown: WebKit suspends the
-   * AudioContext then, and the audio track of the video stays silent unless
-   * the context renders.
-   */
-  setPreferMediaElement(prefer: boolean): void;
 }
 
 function supportsPip(doc: Document, video: PipVideo): boolean {
@@ -67,7 +56,7 @@ export function isVideoPipSupported(doc: Document = document): boolean {
 interface Session {
   readonly video: PipVideo;
   readonly stream: MediaStream;
-  /** Canvas tracks only; the beep track belongs to the Beeper and outlives sessions. */
+  /** Canvas tracks owned by this session; completion audio is independent. */
   readonly ownedTracks: readonly MediaStreamTrack[];
   readonly release: () => void;
   ready: boolean;
@@ -87,9 +76,8 @@ export class VideoPip implements VideoPipController {
 
   /** @returns success once PiP opens, or a failure allowing the page to explain a retry. */
   async open(onClose: () => void): Promise<VideoPipResult> {
-    // open() runs inside the Float click's user activation, the only place the
-    // AudioContext can be created/resumed. It must exist before prepare() asks
-    // for its stream, and precede video.play(), the first await.
+    // Keep media priming in the Float click's user activation before the first
+    // await; Safari may reject later programmatic playback otherwise.
     this.audio?.unlock();
     if (!isVideoPipSupported(this.doc)) {
       return { ok: false, reason: "unsupported" };
@@ -122,7 +110,6 @@ export class VideoPip implements VideoPipController {
         return { ok: false, reason: "error" };
       }
       session.entered = true;
-      this.audio?.setPreferMediaElement(true);
       return { ok: true };
     } catch (error) {
       if (error instanceof DOMException && error.name === "NotAllowedError") {
@@ -139,7 +126,6 @@ export class VideoPip implements VideoPipController {
     this.session = null;
     this.onClose = null;
     if (session === null) return;
-    this.audio?.setPreferMediaElement(false);
     session.release();
     this.exit(session.video);
     session.video.pause();
@@ -212,7 +198,6 @@ export class VideoPip implements VideoPipController {
         if (finished || video.webkitPresentationMode !== "picture-in-picture")
           return;
         session.entered = true;
-        if (this.session === session) this.audio?.setPreferMediaElement(true);
         // WebKit queues entry without returning a promise. Keep this observer
         // separate from session cleanup so a cancelled request cannot enter orphaned PiP.
         if (this.session !== session) this.exit(video);
@@ -301,12 +286,10 @@ export class VideoPip implements VideoPipController {
       throw error;
     }
     const ownedTracks = stream.getTracks();
-    const beepTracks = this.audio?.captureStream()?.getAudioTracks() ?? [];
-    // A playing media element is what WebKit keeps alive while backgrounded in
-    // PiP; a Web Audio context alone is suspended. Without a beep track the
-    // video stays muted so it makes no sound of its own.
-    for (const track of beepTracks) stream.addTrack(track);
-    video.muted = beepTracks.length === 0;
+    // Completion audio is played by Beeper's independent media element. The
+    // canvas stream remains video-only so it cannot carry a stale Web Audio
+    // track after Safari backgrounds the page.
+    video.muted = true;
     const onLeave = (): void => {
       const notify = this.onClose;
       this.close();

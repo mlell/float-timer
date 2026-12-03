@@ -57,18 +57,18 @@ Remote references reviewed:
 
 ## 3. Recommended Technologies
 
-| Concern | Recommendation | Reason |
-| --- | --- | --- |
-| Interface | Semantic HTML, CSS, SVG, and JavaScript modules | Matches Classtimer and keeps runtime dependencies small. |
-| Build | Minimal esbuild setup | Reuse a familiar tool without importing the presentation bundle. |
-| Floating HTML | Document Picture-in-Picture API | Real accessible controls and the closest match to the existing UI. |
-| Floating fallback | Canvas 2D, canvas capture stream, and video Picture-in-Picture | Reuses Tomodoro's approach without assuming universal support. |
-| Timer | Deadline-based state with lightweight display scheduling | Delayed callbacks must not extend the countdown. |
-| Local state | Small versioned localStorage record | Sufficient for one timer and preferences; IndexedDB is unnecessary initially. |
-| Offline | Service worker and Cache Storage | Precaches the complete application shell. |
-| Installation | Web app manifest, PNG icons, and maskable icon | Supports standalone installation where offered. |
-| Sound | Web Audio oscillator; synthesized WAV on an `<audio>` element while video PiP is shown | No downloaded audio or offline sound asset required. iPad Safari suspends the page's `AudioContext` during video PiP, while a media element primed by an earlier gesture can still play. |
-| Tests | Vitest (with v8 coverage) for timer logic; Playwright for page/offline flows | Keeps timing tests deterministic and browser checks repeatable. |
+| Concern           | Recommendation                                                               | Reason                                                                                                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Interface         | Semantic HTML, CSS, SVG, and JavaScript modules                              | Matches Classtimer and keeps runtime dependencies small.                                                                                                                                                           |
+| Build             | Minimal esbuild setup                                                        | Reuse a familiar tool without importing the presentation bundle.                                                                                                                                                   |
+| Floating HTML     | Document Picture-in-Picture API                                              | Real accessible controls and the closest match to the existing UI.                                                                                                                                                 |
+| Floating fallback | Canvas 2D, canvas capture stream, and video Picture-in-Picture               | Reuses Tomodoro's approach without assuming universal support.                                                                                                                                                     |
+| Timer             | Deadline-based state with lightweight display scheduling                     | Delayed callbacks must not extend the countdown.                                                                                                                                                                   |
+| Local state       | Small versioned localStorage record                                          | Sufficient for one timer and preferences; IndexedDB is unnecessary initially.                                                                                                                                      |
+| Offline           | Service worker and Cache Storage                                             | Precaches the complete application shell.                                                                                                                                                                          |
+| Installation      | Web app manifest, PNG icons, and maskable icon                               | Supports standalone installation where offered.                                                                                                                                                                    |
+| Sound             | Synthesized WAV on one gesture-primed `<audio>` element                      | No downloaded audio or offline sound asset required. The same independent media element is used in normal mode and while video PiP is shown, avoiding a Web Audio track that Safari may suspend in the background. |
+| Tests             | Vitest (with v8 coverage) for timer logic; Playwright for page/offline flows | Keeps timing tests deterministic and browser checks repeatable.                                                                                                                                                    |
 
 Do not add a UI framework, Electron, a database, Workbox, or a dedicated timing worker unless a demonstrated need appears. PiP needs real-browser manual checks in addition to automation.
 
@@ -151,7 +151,7 @@ The following are proposed defaults, not additional confirmed user requirements:
 - Support zoom, narrow windows, mobile safe areas, high contrast, and reduced motion. Do not use ring color alone to communicate completion.
 - Announce start, pause, and completion without a screen-reader announcement every second. The canvas fallback is visual-only, so the accessible main-page timer remains available.
 - Initialize or resume audio during a user gesture and offer mute. Completion must remain visible when autoplay restrictions, OS mute, or unavailable audio prevent sound.
-- Prepare the audio paths inside a user gesture: create/resume the `AudioContext` and bless the `<audio>` element with a silent play/pause. While video PiP is shown, route the completion sound through the media element rather than the `AudioContext`; Tomodoro offers no precedent (it has no completion sound, and its white noise uses a plain `AudioContext`). Which route plays on iPad Safari is an implementation-time validation task.
+- Prepare the single completion `<audio>` element inside a user gesture with a silent play/pause. Use it in normal mode and while video PiP is shown; the PiP video remains visual-only. Set the Safari playback audio session when available, and keep visual completion feedback independent of sound.
 - Browser notifications are optional and can be deferred. If added, request permission only after an explicit opt-in; denial must not break the timer, and notifications must not be presented as scheduled closed-app alarms.
 - Keep user state on-device, with no account or network submission. Render any future user-supplied labels as text rather than HTML.
 
@@ -166,17 +166,17 @@ The following are proposed defaults, not additional confirmed user requirements:
 
 ## 10. Acceptance and Edge-Case Checks
 
-| Area | Required checks |
-| --- | --- |
-| Countdown | Zero start, repeated start/pause, reset while running, rapid quick-add, maximum duration, accurate final second, and one completion event. |
-| Lifecycle | Hidden tab, minimized browser, sleep/wake, reload while running or paused, expired restored deadline, clock adjustment, and back/forward restoration. |
-| Shared state | Duplicate tabs and installed/browser instances, explicit takeover, owner closure, and no duplicate alarms or conflicting writes. |
-| Document PiP | Main-page and floating controls, blocked entry, double clicks, resize, browser close, return-to-tab, parent navigation, repeated reopen, and correct focus restoration. |
-| Canvas fallback | First frame, video readiness, rejected playback, native/manual PiP entry, live hidden-tab frames, theme/progress consistency, no unintended timer start/pause, and stream cleanup. |
-| Offline | First completed install followed by airplane mode, offline reload and installed launch, all assets available, incomplete first install, storage denial, cache eviction, and shared-origin cache isolation. |
-| Updates | New release during a running timer and during PiP, safe update after persistence, failed update download, no mixed-version shell, and a retained working offline release. |
-| Interface | Narrow phone layout, small floating window, large zoom, touch targets, keyboard-only operation, screen reader, muted/blocked sound, and visible completion. |
-| Deployment | HTTPS, localhost, hosting subdirectory, manifest identity/scope, install icons, and no runtime third-party fetches. |
+| Area            | Required checks                                                                                                                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Countdown       | Zero start, repeated start/pause, reset while running, rapid quick-add, maximum duration, accurate final second, and one completion event.                                                                 |
+| Lifecycle       | Hidden tab, minimized browser, sleep/wake, reload while running or paused, expired restored deadline, clock adjustment, and back/forward restoration.                                                      |
+| Shared state    | Duplicate tabs and installed/browser instances, explicit takeover, owner closure, and no duplicate alarms or conflicting writes.                                                                           |
+| Document PiP    | Main-page and floating controls, blocked entry, double clicks, resize, browser close, return-to-tab, parent navigation, repeated reopen, and correct focus restoration.                                    |
+| Canvas fallback | First frame, video readiness, rejected playback, native/manual PiP entry, live hidden-tab frames, theme/progress consistency, no unintended timer start/pause, and stream cleanup.                         |
+| Offline         | First completed install followed by airplane mode, offline reload and installed launch, all assets available, incomplete first install, storage denial, cache eviction, and shared-origin cache isolation. |
+| Updates         | New release during a running timer and during PiP, safe update after persistence, failed update download, no mixed-version shell, and a retained working offline release.                                  |
+| Interface       | Narrow phone layout, small floating window, large zoom, touch targets, keyboard-only operation, screen reader, muted/blocked sound, and visible completion.                                                |
+| Deployment      | HTTPS, localhost, hosting subdirectory, manifest identity/scope, install icons, and no runtime third-party fetches.                                                                                        |
 
 The first release is acceptable when the offline timer works independently of PiP support, interactive floating mode works on the primary desktop target, and every unsupported floating path degrades clearly without losing the countdown. Do not declare fallback support for a browser solely because its API exists.
 

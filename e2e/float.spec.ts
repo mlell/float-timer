@@ -229,8 +229,8 @@ test("video fallback keeps page controls and releases capture on close", async (
   await float.click();
   await expect(float).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("video")).toHaveCount(0);
-  // Only the canvas capture is released; the beep audio track belongs to the
-  // Beeper and must stay live for the next session.
+  // Only the canvas capture is released; completion audio is independent and
+  // remains owned by the Beeper for the next session.
   expect(
     await capture.evaluate(
       (stream) =>
