@@ -139,7 +139,7 @@ The following are proposed defaults, not additional confirmed user requirements:
 - Reject incomplete precache installation; keep the previous working release available. Cache only intended same-origin GET resources with acceptable responses, not arbitrary requests or error pages.
 - Prefer a precached, internally consistent application shell for offline startup. Fetch release updates separately rather than mixing old and new scripts during a timer session.
 - Keep manifest identity, start URL, asset paths, and service-worker scope valid under a hosting subdirectory. Avoid accidental root-wide interception.
-- Show an update-ready notice, but do not force reload or immediate worker takeover while a timer or PiP session is active. Apply updates at a safe, user-approved point after persisting state.
+- Show an update-ready notice beside the build number. Keep the worker waiting until the user selects "Update now", then activate it and reload so the user explicitly chooses the update point.
 - Provide PNG installation icons at 192 and 512 pixels, a suitable maskable icon, and an Apple touch icon. Reuse Classtimer artwork only after verifying its license notice.
 - Treat browser storage as best effort. Cleared site data, private browsing, quota failures, and cache eviction may remove preferences or offline availability. Continue in memory when persistence is unavailable and show an honest warning.
 - No service worker, worker, installed PWA, or notification permission guarantees an exact alarm while the app is closed, the device is asleep, or the OS has suspended it. This is not a replacement for a native background alarm.

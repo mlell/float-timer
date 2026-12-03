@@ -25,6 +25,7 @@ function required<T extends HTMLElement>(id: string, type: new () => T): T {
 const host = required("app", HTMLElement);
 const floatButton = required("float-toggle", HTMLButtonElement);
 const floatStatus = required("float-status", HTMLElement);
+const updateButton = required("update-now", HTMLButtonElement);
 
 const store = createStore(() => epoch(Date.now()));
 const beeper = new Beeper();
@@ -49,4 +50,27 @@ bindFloatControl(
 store.onComplete(() => {
   beeper.beep();
 });
-void registerOffline();
+
+const showUpdate = (): void => {
+  updateButton.hidden = false;
+};
+updateButton.addEventListener("click", () => {
+  updateButton.disabled = true;
+  void navigator.serviceWorker.ready.then((registration) => {
+    const worker = registration.waiting;
+    if (worker === null) {
+      updateButton.disabled = false;
+      return;
+    }
+    const reload = (): void => {
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener("controllerchange", reload, {
+      once: true,
+    });
+    worker.postMessage({ type: "SKIP_WAITING" });
+  });
+});
+void registerOffline(() => {
+  showUpdate();
+});

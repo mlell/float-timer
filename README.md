@@ -8,7 +8,7 @@ A floating countdown for workshops and classrooms. Keep the time visible while p
 - Floating timer above other windows, where supported.
 - Works offline after the first online visit, once the page has finished loading.
 - Add to your home screen or desktop for quick access, like a PWA.
-- Planned (buggy): Optional sound when time is up
+- Optional sound when time is up
 
 ## Add to Your Device
 

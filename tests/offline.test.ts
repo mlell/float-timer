@@ -3,14 +3,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerOffline } from "../src/offline";
 
 const update = vi.fn(() => Promise.resolve());
-const register = vi.fn(() => Promise.resolve({ update }));
+const registration = {
+  update,
+  waiting: null as ServiceWorker | null,
+  installing: null as ServiceWorker | null,
+  addEventListener: vi.fn(),
+};
+const register = vi.fn(() => Promise.resolve(registration));
 let events: EventTarget;
 
 beforeEach(() => {
+  registration.waiting = null;
+  registration.installing = null;
   events = new EventTarget();
   vi.stubGlobal("window", events);
   vi.stubGlobal("location", new URL("https://example.com/timer/"));
-  vi.stubGlobal("navigator", { serviceWorker: { register } });
+  vi.stubGlobal("navigator", {
+    onLine: true,
+    serviceWorker: { register },
+  });
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
@@ -20,14 +31,25 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("registers beside the bundle without HTTP caching and checks on reconnection", async () => {
+it("registers beside the bundle and checks while connected and on reconnection", async () => {
   await registerOffline();
   expect(register).toHaveBeenCalledWith(
     new URL("../src/service-worker.js", import.meta.url),
     { updateViaCache: "none" },
   );
-  events.dispatchEvent(new Event("online"));
   expect(update).toHaveBeenCalledOnce();
+  events.dispatchEvent(new Event("online"));
+  expect(update).toHaveBeenCalledTimes(2);
+});
+
+it("notifies the page when a waiting worker is ready", async () => {
+  const waiting = { state: "installed" } as ServiceWorker;
+  registration.waiting = waiting;
+  const onUpdateReady = vi.fn();
+
+  await registerOffline(onUpdateReady);
+
+  expect(onUpdateReady).toHaveBeenCalledOnce();
 });
 
 it("skips unsupported browsers", async () => {

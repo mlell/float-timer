@@ -63,6 +63,22 @@ body {
   opacity: 0.5;
 }
 
+.app-footer__update {
+  margin-left: 8px;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.app-footer__update:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .timer__btn[hidden] {
   display: none;
 }
