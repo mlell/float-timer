@@ -43,18 +43,49 @@ step by step.
 
 ## Status
 
-Done (details in git history):
+Implemented the deadline-based timer core, store, page controls, Document PiP, canvas/video PiP fallback, and independent synthesized completion audio with mute. Versioned offline caching, safe-area and reduced-motion support, visual and screen-reader completion feedback, and unit/property and Playwright browser tests are also in place; implementation details are in git history.
 
-- **Wave 1 – Timer page**: core, store, face, deadline scheduling, beep with mute. Hidden-tab accuracy was verified only by simulated `visibilityState`.
-- **Wave 2 – Document PiP**: `float/` modules, `Ticker.setFrameSource`, shared constants and texts, structural `TickerHost`.
-- **Wave 4 – Video PiP fallback** (code): canvas renderer with keep-alive, stream cleanup, explicit second click on consumed activation, and independent completion audio (iPad Safari can suspend the page's `AudioContext` while PiP is shown).
-- **Wave 5 – PWA, offline part**: versioned prefix cache, atomic precache, same-origin GET only, old-cache cleanup, no `skipWaiting`.
-- **Wave 6 – partial**: safe-area, reduced motion, non-color completion cue, status announcements on timer transitions.
-- Tests: unit with property tests (fast-check), Playwright e2e (13 tests, layout tests assert degradation behaviour rather than breakpoints).
-
-- **Wave 4 – iPad PiP beep, final route** (code): the audio-track route was reported silent on an iPad 9th gen. `Beeper` owns one `<audio>` element playing a synthesized WAV (`wav.ts`), blessed once by a silent play/pause inside the first gesture and reused in every mode. `VideoPip` carries only canvas video; Safari's playback audio session is requested when available.
+Hidden-tab accuracy was verified only with simulated `visibilityState`.
 
 Not verified anywhere: real iPad Safari beep in PiP, both the media element and the audio track route (needs `AudioContext.state` and `video.muted` check in Web Inspector, volume up, ringer switch off), headed Document PiP resize at ~240×300 and focus restore, sleep/wake, sound output.
+
+
+## Architecture assessment of commit 5d18239
+
+Overall Assessment The architecture is good for this app’s size: understandable, lightweight, and built around a strong separation between timer rules and browser integration. I would keep its overall shape, not introduce a framework or a more elaborate layering scheme.
+
+The main weakness is unevenness: the timer core is disciplined and easy to reason about; floating-window and media lifecycle code is substantially harder to understand and change safely.
+
+One terminology correction: the usual goal is high cohesion and low coupling. Related responsibilities should belong together, while unrelated modules should know little about each other.
+
+What Works Well
+
+A clear mental model. Actions update one store, pure timer functions determine state, and snapshots feed the presentations. This is easy to explain without first explaining infrastructure. See `store.ts:29` and `store.ts:95`.
+A well-isolated domain core. Explicit time parameters, deadline-based timing, discriminated states, and distinct duration/timestamp types make the timer understandable and deterministically testable. Browser quirks do not leak into its rules. See `timer.ts`.
+Single ownership of important decisions. Completion belongs to the state transition, not individual renderers. This prevents the page, canvas, and sound system from independently deciding when the timer finished.
+Mostly useful abstractions. Contracts such as Clock, Store, TickerHost, and VideoPipController represent genuine substitution boundaries. They provide testability without a dependency-injection framework.
+Appropriate restraint. Plain DOM code and no runtime dependencies are reasonable choices here. The app does not need repositories, generic services, or an interface for every function.
+Main Concerns
+
+Floating-view setup needs stronger failure boundaries.
+Resource ownership is generally explicit, but partial initialization is less robust. `openDocPip()` can acquire a window and then return failure if styling throws, without closing that window. `FloatManager.attach()` disposes the page face before mounting its replacement; a mounting failure can leave the manager in "opening" without a working face. These are source-level failure paths, not browser-reproduced defects. Acquisition should either finish successfully or roll back.
+Scheduling mixes mechanism with product policy.
+`scheduler.ts:168` handles both browser callback selection and the rule that a completed timer resets after 15 seconds. Meanwhile, `videopip.ts:321` supplies another reconciliation interval. Neither is inherently incorrect, but understanding timing now requires following multiple owners. I would separate completion-retention policy from frame scheduling and make video refresh requirements explicit.
+The video fallback has too many reasons to change.
+`VideoPip` handles canvas drawing, stream acquisition, browser compatibility, playback controls, refresh scheduling, and cleanup. This is the clearest cohesion problem. A small canvas renderer would isolate visual changes from delicate media lifecycle changes. I would not split every helper into its own module.
+Programming to interfaces is good, but inconsistent.
+`mountFace()` requires concrete Beeper, and `bindFloatControl()` requires concrete FloatManager. Because these classes contain private members, simple structural substitutes cannot satisfy those types. Narrow consumer contracts would make these boundaries easier to test. This warrants a couple of small interfaces, not a generalized abstraction layer.
+Shared presentation logic has an awkward home.
+Video PiP imports formatting and ring calculations from the DOM view at `videopip.ts:13`. Reusing them is good; making one renderer depend on another renderer’s module is less clear. Shared presentation helpers and ring constants deserve a neutral home, also reducing SVG/canvas drift.
+Improvement Priorities I would prioritize transactional PiP setup first, then clarify scheduling ownership, then extract shared presentation logic and canvas drawing. Narrower consumer interfaces would follow naturally.
+
+For clean code and DRY, I would focus on shared rules and responsibility boundaries, not eliminating every repeated line. Small, explicit duplication can be clearer than a generic helper with no meaningful domain concept.
+
+One process gap also matters: the deployment workflow currently runs the build but not typechecking, linting, or tests (`pages.yml:29`). Since esbuild does not typecheck, the project’s coding guarantees are not enforced before deployment.
+
+Verification Typechecking, linting, and unit tests passed. Browser E2E tests and real-device PiP/audio behavior were not verified during this assessment. No source files were changed.
+
+Bottom line: the foundations are sound. Targeted improvements around browser-resource lifecycles and presentation boundaries would deliver more value than a broad architectural rewrite.
 
 ## Open waves
 
