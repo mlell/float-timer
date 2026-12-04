@@ -10,6 +10,7 @@ test("PiP layout scales without a cap and wraps controls in narrow windows", asy
   page,
 }) => {
   await page.goto("/");
+  await expect(page.getByRole("timer")).toBeVisible();
   // Use the real mounted face and stylesheet without native PiP window-size limits.
   await page.evaluate(() => {
     const timer = document.querySelector(".timer");
@@ -76,6 +77,7 @@ for (const view of ["page", "PiP"]) {
     page,
   }) => {
     await page.goto("/");
+    await expect(page.getByRole("timer")).toBeVisible();
     if (view === "PiP") {
       await page.evaluate(() => {
         const timer = document.querySelector(".timer");

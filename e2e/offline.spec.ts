@@ -9,7 +9,15 @@ import {
   type Page,
 } from "@playwright/test";
 
-const shell = ["index.html", "main.js", "styles.css"];
+const shell = [
+  "index.html",
+  "main.js",
+  "styles.css",
+  "icon.svg",
+  "icon-192.png",
+  "icon-512.png",
+  "manifest.webmanifest",
+];
 
 interface Release {
   assets: Map<string, Buffer>;
@@ -22,6 +30,8 @@ interface ReleaseBrowser {
   scope: string;
   initial: Release;
   updated: Release;
+  requests: Map<string, number>;
+  deferAsset: (name: string) => () => void;
   publish: (release: Release) => void;
 }
 
@@ -59,9 +69,12 @@ const test = base.extend<{ releaseBrowser: ReleaseBrowser }>({
     );
 
     let current = initial;
+    const requests = new Map<string, number>();
+    const deferred = new Map<string, Promise<void>>();
     const server = createServer((request, response) => {
       const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
       const name = pathname === "/timer/" ? "index.html" : pathname.slice(7);
+      requests.set(name, (requests.get(name) ?? 0) + 1);
       const content = pathname.startsWith("/timer/")
         ? current.assets.get(name)
         : undefined;
@@ -74,9 +87,17 @@ const test = base.extend<{ releaseBrowser: ReleaseBrowser }>({
         ? "text/javascript"
         : name.endsWith(".css")
           ? "text/css"
-          : "text/html";
+          : name.endsWith(".svg")
+            ? "image/svg+xml"
+            : name.endsWith(".png")
+              ? "image/png"
+              : name.endsWith(".webmanifest")
+                ? "application/manifest+json"
+                : "text/html";
       response.setHeader("Content-Type", contentType);
-      response.end(content);
+      const pending = deferred.get(name);
+      if (pending === undefined) response.end(content);
+      else void pending.then(() => response.end(content));
     });
     await new Promise<void>((resolve) =>
       server.listen(0, "127.0.0.1", resolve),
@@ -95,6 +116,20 @@ const test = base.extend<{ releaseBrowser: ReleaseBrowser }>({
           scope: `${origin}/timer/`,
           initial,
           updated,
+          requests,
+          deferAsset: (name) => {
+            let release = (): void => {};
+            deferred.set(
+              name,
+              new Promise<void>((resolve) => {
+                release = resolve;
+              }),
+            );
+            return () => {
+              deferred.delete(name);
+              release();
+            };
+          },
           publish: (release) => {
             current = release;
           },
@@ -263,6 +298,10 @@ test("reconnection installs an update without reload and waits for all old tabs 
   ).toBe("installed");
   await expect(page).toHaveTitle("Timer");
   await expect(page.getByRole("timer")).toHaveText("1");
+  await expect(page.getByRole("button", { name: "Update now" })).toBeVisible();
+  await expect(
+    secondTab.getByRole("button", { name: "Update now" }),
+  ).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute(
     "data-offline-test",
     "original document",
@@ -307,32 +346,102 @@ test("reconnection installs an update without reload and waits for all old tabs 
   await expect(nextTab.getByRole("timer")).toHaveText("0");
 });
 
-test("an incomplete update fails installation and leaves the old release usable offline", async ({
-  releaseBrowser: { context, page, scope, initial, updated, publish },
+test("online reload waits for the complete update and starts the new release without a button", async ({
+  releaseBrowser: { page, scope, updated, publish, requests, deferAsset },
+}) => {
+  await openControlled(page);
+  publish(updated);
+  const previousRequests = requests.get("styles.css") ?? 0;
+  const releaseDownload = deferAsset("styles.css");
+  try {
+    await page.reload();
+    await expect
+      .poll(() => requests.get("styles.css") ?? 0)
+      .toBeGreaterThan(previousRequests);
+    // A partially installed release must never initialize an old timer first.
+    await expect(page.getByRole("timer")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Update now" })).toBeHidden();
+  } finally {
+    releaseDownload();
+  }
+  await expect(page).toHaveTitle("Timer release 2");
+  await expect(page.getByRole("timer")).toHaveText("0");
+  await expect(page.getByRole("button", { name: "Update now" })).toBeHidden();
+  expect(await page.evaluate(() => caches.keys())).toContain(
+    `timer-shell:${scope}:${updated.version}`,
+  );
+});
+
+test("opening an updated tab does not reload or reset an existing running timer", async ({
+  releaseBrowser: { context, page, updated, publish },
+}) => {
+  await page.clock.install();
+  await openControlled(page);
+  await page.getByRole("button", { name: "Add 1 minute", exact: true }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page.evaluate(() => {
+    document.documentElement.dataset.offlineTest = "running document";
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      document.documentElement.dataset.controllerChanged = "true";
+    });
+  });
+  await context.setOffline(true);
+  publish(updated);
+  await context.setOffline(false);
+  await expect(page.getByRole("button", { name: "Update now" })).toBeVisible();
+
+  const newTab = await context.newPage();
+  await newTab.goto("/timer/");
+  await expect(newTab).toHaveTitle("Timer release 2");
+  await expect(newTab.getByRole("timer")).toHaveText("0");
+  await expect(newTab.getByRole("button", { name: "Update now" })).toBeHidden();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-controller-changed",
+    "true",
+  );
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-offline-test",
+    "running document",
+  );
+  await expect(page).toHaveTitle("Timer");
+  await expect(
+    page.getByRole("button", { name: "Pause", exact: true }),
+  ).toBeVisible();
+  await page.clock.runFor(30_000);
+  await expect(page.getByRole("timer")).toHaveText("<1");
+});
+
+test("unchanged online reload checks the worker and reuses cached shell assets", async ({
+  releaseBrowser: { page, requests },
+}) => {
+  await openControlled(page);
+  const previousRequests = new Map(requests);
+  await page.reload();
+  await expect(page.getByRole("timer")).toHaveText("0");
+  await expect(page).toHaveTitle("Timer");
+  await expect(page.getByRole("button", { name: "Update now" })).toBeHidden();
+  expect(requests.get("service-worker.js") ?? 0).toBeGreaterThan(
+    previousRequests.get("service-worker.js") ?? 0,
+  );
+  for (const name of shell) {
+    expect(requests.get(name) ?? 0, name).toBe(previousRequests.get(name) ?? 0);
+  }
+});
+
+test("an incomplete download on online reload falls back to the complete cached release", async ({
+  releaseBrowser: { context, page, scope, initial, updated, publish, requests },
 }) => {
   await openControlled(page);
   const incomplete = new Map(updated.assets);
-  incomplete.delete("styles.css");
+  incomplete.delete("icon-512.png");
   publish({ assets: incomplete, version: updated.version });
-  const failedState = await page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.ready;
-    const failure = new Promise<string>((resolve) => {
-      registration.addEventListener(
-        "updatefound",
-        () => {
-          const worker = registration.installing;
-          if (worker === null) throw new Error("No installing update");
-          worker.addEventListener("statechange", () => {
-            if (worker.state === "redundant") resolve(worker.state);
-          });
-        },
-        { once: true },
-      );
-    });
-    await registration.update();
-    return failure;
-  });
-  expect(failedState).toBe("redundant");
+  const previousRequests = requests.get("icon-512.png") ?? 0;
+  const response = await page.reload();
+  expect(response?.fromServiceWorker()).toBe(true);
+  await expect(page.getByRole("timer")).toHaveText("0");
+  expect(requests.get("icon-512.png") ?? 0).toBeGreaterThan(previousRequests);
+  await expect(page).toHaveTitle("Timer");
+  await expect(page.getByRole("button", { name: "Update now" })).toBeHidden();
   expect(
     await page.evaluate(
       async () => (await navigator.serviceWorker.ready).waiting,
@@ -341,6 +450,15 @@ test("an incomplete update fails installation and leaves the old release usable 
   expect(await page.evaluate(() => caches.keys())).toContain(
     `timer-shell:${scope}:${initial.version}`,
   );
+  expect(
+    await page.evaluate(async (name) => {
+      const cache = await caches.open(name);
+      return (await cache.keys()).map((request) => request.url).sort();
+    }, `timer-shell:${scope}:${initial.version}`),
+  ).toEqual(shell.map((name) => new URL(name, scope).href).sort());
+  expect(
+    await page.locator("#app").evaluate((app) => getComputedStyle(app).display),
+  ).toBe("flex");
   await context.setOffline(true);
   await page.reload();
   await expect(page).toHaveTitle("Timer");

@@ -9,7 +9,7 @@ const indexUrl = new URL("index.html", self.registration.scope).href;
 
 self.addEventListener("install", (event) => {
   // Reject incomplete releases and bypass HTTP caches when fetching a new shell.
-  // Leave updates waiting until existing tabs close rather than interrupting a timer.
+  // Startup or explicit user consent activates updates; reconnecting must not interrupt a timer.
   event.waitUntil(
     caches
       .open(cacheName)
