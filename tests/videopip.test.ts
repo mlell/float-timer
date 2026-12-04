@@ -245,6 +245,21 @@ describe("video PiP", () => {
     expect(document.querySelector("video")).toBeNull();
   });
 
+  it("releases the captured stream when initial canvas rendering fails", async () => {
+    context.fillRect.mockImplementationOnce(() => {
+      throw new Error("Paint failed");
+    });
+    const { pip, store } = setup();
+    expect(await pip.open(vi.fn())).toEqual({ ok: false, reason: "error" });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("video")).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+
+    context.fillRect.mockClear();
+    store.dispatch({ type: "add", minutes: 1 });
+    expect(context.fillRect).not.toHaveBeenCalled();
+  });
+
   it("cleans up on browser close and allows reopening", async () => {
     const { pip } = setup();
     const onClose = vi.fn();

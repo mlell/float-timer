@@ -13,12 +13,13 @@
  *   a polite live region that speaks only on status transitions, never per frame.
  * - Release listeners, subscription and DOM in an idempotent `dispose()`.
  *
- * Also exports the pure formatting helpers so they are testable without a DOM.
+ * Pure face calculations shared with the canvas renderer live in `face-model.ts`.
  */
 import type { Beeper } from "./audio";
+import { formatMinutes, litSegments } from "./face-model";
 import type { Store } from "./store";
 import { announcementFor, QUICK_ADD_MINUTES, TEXT } from "./texts";
-import { MINUTE, type Ms, type Snapshot } from "./timer";
+import type { Ms, Snapshot } from "./timer";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SEGMENT_COUNT = 12;
@@ -35,16 +36,6 @@ const ICON_SOUND_OFF =
   "M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z";
 const ICON_PIP =
   "M19 7h-8v6h8v-6zm2-4H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14zm-6-9h-4v4h4v-4z";
-
-/**
- * Center label in Classtimer's style.
- * @returns whole minutes rounded up (`"5"` for 4:12), `"<1"` for 1..59 999 ms, `"0"` for none left.
- */
-export function formatMinutes(remaining: Ms): string {
-  if (remaining === 0) return "0";
-  if (remaining < MINUTE) return "<1";
-  return String(Math.ceil(remaining / MINUTE));
-}
 
 function plural(n: number, unit: string): string {
   return `${String(n)} ${unit}${n === 1 ? "" : "s"}`;
@@ -64,19 +55,6 @@ export function describeRemaining(remaining: Ms): string {
   if (minutes > 0) parts.push(plural(minutes, "minute"));
   if (seconds > 0) parts.push(plural(seconds, "second"));
   return `${parts.join(" ")} remaining`;
-}
-
-/**
- * Classtimer's ring rule: the ring shows what is *left*, so segments go dark as time elapses.
- * @returns the number of lit segments in 0..12; 0 without a baseline (idle has progress 0,
- * which would otherwise read as "everything left"); `ceil` keeps one lit until the very end.
- */
-export function litSegments(snap: Snapshot): number {
-  if (snap.baseline === 0) return 0;
-  return Math.min(
-    SEGMENT_COUNT,
-    Math.max(0, Math.ceil((1 - snap.progress) * SEGMENT_COUNT)),
-  );
 }
 
 function svgIcon(doc: Document, className: string, path: string): SVGElement {

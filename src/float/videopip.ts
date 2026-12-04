@@ -8,10 +8,12 @@
  * independently primed media element owned by `Beeper`.
  */
 import type { Store } from "../store";
-import { TEXT } from "../texts";
 import type { Snapshot } from "../timer";
-import { formatMinutes, litSegments } from "../view";
+import { createCanvasRenderer } from "./canvasrenderer";
 import type { DocPipFailure } from "./docpip";
+
+const CAPTURE_FPS = 4;
+const REFRESH_MS = 250;
 
 interface PipVideo extends HTMLVideoElement {
   webkitSupportsPresentationMode?(mode: string): boolean;
@@ -55,12 +57,118 @@ export function isVideoPipSupported(doc: Document = document): boolean {
 
 interface Session {
   readonly video: PipVideo;
-  readonly stream: MediaStream;
-  /** Canvas tracks owned by this session; completion audio is independent. */
-  readonly ownedTracks: readonly MediaStreamTrack[];
   readonly release: () => void;
   ready: boolean;
   entered: boolean;
+}
+
+interface StreamLease {
+  readonly video: PipVideo;
+  readonly release: () => void;
+}
+
+/** @returns an attached, muted video lease containing only the canvas capture track. */
+function buildStream(canvas: HTMLCanvasElement, doc: Document): StreamLease {
+  const video: PipVideo = doc.createElement("video");
+  video.autoplay = true;
+  video.playsInline = true;
+  video.muted = true;
+  video.setAttribute("aria-hidden", "true");
+  video.className = "float-video";
+
+  let tracks: readonly MediaStreamTrack[] = [];
+  try {
+    // Keep the video attached and laid out: Safari can reject PiP for display:none media.
+    doc.body.append(video);
+    const stream = canvas.captureStream(CAPTURE_FPS);
+    tracks = stream.getTracks();
+    // Completion audio remains on Beeper's independent media element.
+    video.srcObject = stream;
+  } catch (error) {
+    video.srcObject = null;
+    video.remove();
+    for (const track of tracks) track.stop();
+    throw error;
+  }
+
+  let released = false;
+  return {
+    video,
+    release: () => {
+      if (released) return;
+      released = true;
+      video.pause();
+      video.srcObject = null;
+      for (const track of tracks) track.stop();
+      video.remove();
+    },
+  };
+}
+
+/**
+ * @returns one idempotent boundary for timer subscription, refresh timer, and
+ * browser/video listeners associated with a prepared session.
+ */
+function bindSessionListeners(
+  video: PipVideo,
+  win: Window,
+  store: Store,
+  render: (snapshot: Snapshot, force?: boolean) => void,
+  isEntered: () => boolean,
+  onLeave: () => void,
+): () => void {
+  const onPresentationChange = (): void => {
+    if (isEntered() && video.webkitPresentationMode !== "picture-in-picture") {
+      onLeave();
+    }
+  };
+  // Preparation must not start the countdown; only entered PiP controls are timer actions.
+  const onPlay = (): void => {
+    if (isEntered()) store.dispatch({ type: "start" });
+  };
+  const onPause = (): void => {
+    if (isEntered()) store.dispatch({ type: "pause" });
+  };
+
+  let unsubscribe = (): void => undefined;
+  let interval: number | null = null;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    if (interval !== null) win.clearInterval(interval);
+    unsubscribe();
+    video.removeEventListener("play", onPlay);
+    video.removeEventListener("pause", onPause);
+    video.removeEventListener("leavepictureinpicture", onLeave);
+    video.removeEventListener(
+      "webkitpresentationmodechanged",
+      onPresentationChange,
+    );
+    win.removeEventListener("pagehide", onLeave);
+  };
+
+  try {
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
+    video.addEventListener("leavepictureinpicture", onLeave);
+    video.addEventListener(
+      "webkitpresentationmodechanged",
+      onPresentationChange,
+    );
+    win.addEventListener("pagehide", onLeave);
+    unsubscribe = store.subscribe(render);
+    // Hidden tabs stop rAF; periodic reconciliation keeps the captured timer current.
+    interval = win.setInterval(() => {
+      store.dispatch({ type: "reconcile" });
+      // Supply frames when the visible minute label is unchanged to keep video live.
+      render(store.getSnapshot(), true);
+    }, REFRESH_MS);
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return release;
 }
 
 export class VideoPip implements VideoPipController {
@@ -126,12 +234,8 @@ export class VideoPip implements VideoPipController {
     this.session = null;
     this.onClose = null;
     if (session === null) return;
-    session.release();
     this.exit(session.video);
-    session.video.pause();
-    session.video.srcObject = null;
-    for (const track of session.ownedTracks) track.stop();
-    session.video.remove();
+    session.release();
   }
 
   private exit(video: PipVideo): void {
@@ -232,122 +336,40 @@ export class VideoPip implements VideoPipController {
     const win = this.doc.defaultView;
     if (win === null) throw new Error("Video PiP requires a browsing context");
     const canvas = this.doc.createElement("canvas");
-    canvas.width = 320;
-    canvas.height = 320;
-    const context = canvas.getContext("2d");
-    if (context === null) throw new Error("Canvas rendering unavailable");
-    const style = win.getComputedStyle(this.doc.documentElement);
-    const color = (name: string): string => style.getPropertyValue(name).trim();
-    let previous = "";
-    const render = (snap: Snapshot, force = false): void => {
-      const lit = litSegments(snap);
-      const label = formatMinutes(snap.remaining);
-      const key = `${String(lit)}:${label}:${snap.status}`;
-      if (!force && previous === key) return;
-      previous = key;
-      context.fillStyle = color("--color-bg");
-      context.fillRect(0, 0, 320, 320);
-      for (let i = 0; i < 12; i++) {
-        context.strokeStyle =
-          snap.status === "done"
-            ? color("--color-done")
-            : color(i < lit ? "--color-segment-on" : "--color-segment-off");
-        context.lineWidth = 26;
-        context.beginPath();
-        const start = -Math.PI / 2 + (i * Math.PI) / 6;
-        context.arc(160, 160, 112, start, start + 23 / 50);
-        context.stroke();
-      }
-      context.textAlign = "center";
-      context.textBaseline = "middle";
-      context.fillStyle = color("--color-text");
-      context.font = `bold 64px ${color("--font-family")}`;
-      context.fillText(label, 160, 148);
-      context.font = `18px ${color("--font-family")}`;
-      if (snap.status === "done") {
-        context.fillStyle = color("--color-done");
-        context.fillText(TEXT.timesUp, 160, 198);
-      } else if (snap.status === "paused") {
-        context.fillText(TEXT.paused, 160, 198);
-      }
+    const renderer = createCanvasRenderer(canvas, this.doc);
+    const media = buildStream(canvas, this.doc);
+    let releaseListeners = (): void => undefined;
+    const session: Session = {
+      video: media.video,
+      ready: false,
+      entered: false,
+      release: () => {
+        releaseListeners();
+        media.release();
+      },
     };
-    const video: PipVideo = this.doc.createElement("video");
-    video.autoplay = true;
-    video.playsInline = true;
-    video.setAttribute("aria-hidden", "true");
-    video.className = "float-video";
-    // Keep the video attached and laid out: Safari can reject PiP for display:none media.
-    this.doc.body.append(video);
-    let stream: MediaStream;
-    try {
-      stream = canvas.captureStream(4);
-    } catch (error) {
-      video.remove();
-      throw error;
-    }
-    const ownedTracks = stream.getTracks();
-    // Completion audio is played by Beeper's independent media element. The
-    // canvas stream remains video-only so it cannot carry a stale Web Audio
-    // track after Safari backgrounds the page.
-    video.muted = true;
     const onLeave = (): void => {
       const notify = this.onClose;
       this.close();
       notify?.();
     };
-    const onPresentationChange = (): void => {
-      if (
-        session.entered &&
-        video.webkitPresentationMode !== "picture-in-picture"
-      )
-        onLeave();
-    };
-    // Preparing playback must not start the countdown; only controls from an
-    // entered PiP session are timer actions. Explicit actions tolerate repeats.
-    const onPlay = (): void => {
-      if (session.entered) this.store.dispatch({ type: "start" });
-    };
-    const onPause = (): void => {
-      if (session.entered) this.store.dispatch({ type: "pause" });
-    };
-    video.addEventListener("play", onPlay);
-    video.addEventListener("pause", onPause);
-    video.addEventListener("leavepictureinpicture", onLeave);
-    video.addEventListener(
-      "webkitpresentationmodechanged",
-      onPresentationChange,
-    );
-    win.addEventListener("pagehide", onLeave);
-    const unsubscribe = this.store.subscribe(render);
-    // Hidden tabs stop rAF. Periodic reconciles keep the captured timer updating;
-    // the deadline model stays accurate even if the browser throttles callbacks.
-    const interval = win.setInterval(() => {
-      this.store.dispatch({ type: "reconcile" });
-      // Supply frames even when the minute label is unchanged, keeping video playback live.
-      render(this.store.getSnapshot(), true);
-    }, 250);
-    const session: Session = {
-      video,
-      stream,
-      ownedTracks,
-      ready: false,
-      entered: false,
-      release: () => {
-        win.clearInterval(interval);
-        unsubscribe();
-        video.removeEventListener("play", onPlay);
-        video.removeEventListener("pause", onPause);
-        video.removeEventListener("leavepictureinpicture", onLeave);
-        video.removeEventListener(
-          "webkitpresentationmodechanged",
-          onPresentationChange,
-        );
-        win.removeEventListener("pagehide", onLeave);
-      },
-    };
-    this.session = session;
-    video.srcObject = stream;
-    render(this.store.getSnapshot());
-    return session;
+    try {
+      releaseListeners = bindSessionListeners(
+        media.video,
+        win,
+        this.store,
+        (snapshot, force) => {
+          renderer.render(snapshot, force);
+        },
+        () => session.entered,
+        onLeave,
+      );
+      renderer.render(this.store.getSnapshot());
+      this.session = session;
+      return session;
+    } catch (error) {
+      session.release();
+      throw error;
+    }
   }
 }

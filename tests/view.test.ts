@@ -12,9 +12,10 @@ import {
   type MockInstance,
 } from "vitest";
 import { Beeper } from "../src/audio";
+import { formatMinutes } from "../src/face-model";
 import { createStore, type Store } from "../src/store";
 import { MINUTE, epoch, ms, type Epoch } from "../src/timer";
-import { describeRemaining, formatMinutes, mountFace } from "../src/view";
+import { describeRemaining, mountFace } from "../src/view";
 
 describe("formatMinutes", () => {
   it.each([
