@@ -190,6 +190,49 @@ describe("video PiP", () => {
     expect(store.getState().status).toBe("running");
   });
 
+  it.each(["standard", "Safari"])(
+    "enables native controls only after %s entry is confirmed",
+    async (mode) => {
+      let resolveRequest: () => void = vi.fn();
+      if (mode === "Safari") {
+        property(document, "pictureInPictureEnabled", false);
+        property(
+          HTMLVideoElement.prototype,
+          "webkitSetPresentationMode",
+          function (this: HTMLVideoElement, requested: string) {
+            window.setTimeout(() => {
+              enterSafari.call(this, requested);
+            }, 10);
+          },
+        );
+      } else {
+        request.mockReturnValueOnce(
+          new Promise<{ width: number; height: number }>((resolve) => {
+            resolveRequest = () => {
+              resolve({ width: 320, height: 320 });
+            };
+          }),
+        );
+      }
+
+      const { pip, store } = setup();
+      store.dispatch({ type: "add", minutes: 1 });
+      const opening = pip.open(vi.fn());
+      await Promise.resolve();
+      const video = document.querySelector("video");
+      if (video === null) throw new Error("Missing video");
+
+      video.dispatchEvent(new Event("play"));
+      expect(store.getState().status).toBe("paused");
+      if (mode === "Safari") await vi.advanceTimersByTimeAsync(10);
+      else resolveRequest();
+      expect(await opening).toEqual({ ok: true });
+
+      video.dispatchEvent(new Event("play"));
+      expect(store.getState().status).toBe("running");
+    },
+  );
+
   it("avoids redraws for unchanged snapshots but keeps periodic video frames", async () => {
     const { pip, store } = setup();
     await pip.open(vi.fn());

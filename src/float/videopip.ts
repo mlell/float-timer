@@ -55,11 +55,12 @@ export function isVideoPipSupported(doc: Document = document): boolean {
   );
 }
 
+type SessionState = "needs-playback" | "prepared" | "in-pip";
+
 interface Session {
   readonly video: PipVideo;
   readonly release: () => void;
-  ready: boolean;
-  entered: boolean;
+  state: SessionState;
 }
 
 interface StreamLease {
@@ -114,20 +115,23 @@ function bindSessionListeners(
   win: Window,
   store: Store,
   render: (snapshot: Snapshot, force?: boolean) => void,
-  isEntered: () => boolean,
+  getState: () => SessionState,
   onLeave: () => void,
 ): () => void {
   const onPresentationChange = (): void => {
-    if (isEntered() && video.webkitPresentationMode !== "picture-in-picture") {
+    if (
+      getState() === "in-pip" &&
+      video.webkitPresentationMode !== "picture-in-picture"
+    ) {
       onLeave();
     }
   };
   // Preparation must not start the countdown; only entered PiP controls are timer actions.
   const onPlay = (): void => {
-    if (isEntered()) store.dispatch({ type: "start" });
+    if (getState() === "in-pip") store.dispatch({ type: "start" });
   };
   const onPause = (): void => {
-    if (isEntered()) store.dispatch({ type: "pause" });
+    if (getState() === "in-pip") store.dispatch({ type: "pause" });
   };
 
   let unsubscribe = (): void => undefined;
@@ -193,10 +197,10 @@ export class VideoPip implements VideoPipController {
     this.onClose = onClose;
     try {
       const session = this.session ?? this.prepare();
-      if (!session.ready) {
+      if (session.state === "needs-playback") {
         await session.video.play();
         if (this.session !== session) return { ok: false, reason: "error" };
-        session.ready = true;
+        session.state = "prepared";
       }
       const video = session.video;
       if (
@@ -217,7 +221,7 @@ export class VideoPip implements VideoPipController {
         this.exit(video);
         return { ok: false, reason: "error" };
       }
-      session.entered = true;
+      session.state = "in-pip";
       return { ok: true };
     } catch (error) {
       if (error instanceof DOMException && error.name === "NotAllowedError") {
@@ -301,10 +305,10 @@ export class VideoPip implements VideoPipController {
       const onChange = (): void => {
         if (finished || video.webkitPresentationMode !== "picture-in-picture")
           return;
-        session.entered = true;
         // WebKit queues entry without returning a promise. Keep this observer
         // separate from session cleanup so a cancelled request cannot enter orphaned PiP.
         if (this.session !== session) this.exit(video);
+        else session.state = "in-pip";
         cleanup();
         resolve();
       };
@@ -341,8 +345,7 @@ export class VideoPip implements VideoPipController {
     let releaseListeners = (): void => undefined;
     const session: Session = {
       video: media.video,
-      ready: false,
-      entered: false,
+      state: "needs-playback",
       release: () => {
         releaseListeners();
         media.release();
@@ -361,7 +364,7 @@ export class VideoPip implements VideoPipController {
         (snapshot, force) => {
           renderer.render(snapshot, force);
         },
-        () => session.entered,
+        () => session.state,
         onLeave,
       );
       renderer.render(this.store.getSnapshot());
