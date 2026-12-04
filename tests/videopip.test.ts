@@ -171,24 +171,80 @@ describe("video PiP", () => {
     },
   );
 
-  it("ignores playback events during preparation and after failed entry", async () => {
-    play.mockImplementationOnce(() => {
-      document.querySelector("video")?.dispatchEvent(new Event("play"));
-      return Promise.resolve();
-    });
-    request.mockRejectedValueOnce(
-      new DOMException("Gesture", "NotAllowedError"),
-    );
-    const { pip, store } = setup();
-    store.dispatch({ type: "add", minutes: 1 });
-    await pip.open(vi.fn());
-    const video = document.querySelector("video");
-    video?.dispatchEvent(new Event("play"));
-    expect(store.getState().status).toBe("paused");
-    store.dispatch({ type: "start" });
-    video?.dispatchEvent(new Event("pause"));
-    expect(store.getState().status).toBe("running");
-  });
+  it.each(["standard", "Safari"])(
+    "ignores playback events during preparation and after %s entry failure",
+    async (mode) => {
+      play.mockImplementationOnce(() => {
+        document.querySelector("video")?.dispatchEvent(new Event("play"));
+        return Promise.resolve();
+      });
+      if (mode === "Safari") {
+        property(document, "pictureInPictureEnabled", false);
+        property(
+          HTMLVideoElement.prototype,
+          "webkitSetPresentationMode",
+          () => undefined,
+        );
+      } else {
+        request.mockRejectedValueOnce(
+          new DOMException("Gesture", "NotAllowedError"),
+        );
+      }
+      const { audio } = makeAudio();
+      const { pip, store } = setup(audio);
+      store.dispatch({ type: "add", minutes: 1 });
+      const opening = pip.open(vi.fn());
+      if (mode === "Safari") await vi.advanceTimersByTimeAsync(1500);
+      await opening;
+      const video = document.querySelector("video");
+      video?.dispatchEvent(new Event("play"));
+      expect(store.getState().status).toBe("paused");
+      expect(audio.unlock).toHaveBeenCalledTimes(1);
+      store.dispatch({ type: "start" });
+      video?.dispatchEvent(new Event("pause"));
+      expect(store.getState().status).toBe("running");
+      expect(audio.unlock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["standard", "Safari"])(
+    "unlocks synchronously before native %s play and pause actions",
+    async (mode) => {
+      if (mode === "Safari") {
+        property(document, "pictureInPictureEnabled", false);
+        property(
+          HTMLVideoElement.prototype,
+          "webkitSetPresentationMode",
+          enterSafari,
+        );
+      }
+      const { audio, calls } = makeAudio();
+      const { pip, store } = setup(audio);
+      store.dispatch({ type: "add", minutes: 1 });
+      await pip.open(vi.fn());
+      const video = document.querySelector("video");
+      if (video === null) throw new Error("Missing video");
+      calls.length = 0;
+      store.subscribe(() => calls.push(store.getState().status));
+
+      video.dispatchEvent(new Event("play"));
+      video.dispatchEvent(new Event("pause"));
+      video.dispatchEvent(new Event("play"));
+      video.dispatchEvent(new Event("pause"));
+
+      expect(calls).toEqual([
+        "unlock",
+        "running",
+        "unlock",
+        "paused",
+        "unlock",
+        "running",
+        "unlock",
+        "paused",
+      ]);
+      expect(store.getState().status).toBe("paused");
+    },
+  );
 
   it.each(["standard", "Safari"])(
     "enables native controls only after %s entry is confirmed",
@@ -353,6 +409,36 @@ describe("video PiP", () => {
     expect(exit).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("detaches native controls before Safari exit emits synchronous events", async () => {
+    property(document, "pictureInPictureEnabled", false);
+    property(
+      HTMLVideoElement.prototype,
+      "webkitSetPresentationMode",
+      function (this: HTMLVideoElement, mode: string) {
+        if (mode === "picture-in-picture") {
+          enterSafari.call(this, mode);
+          return;
+        }
+        property(this, "webkitPresentationMode", "inline");
+        this.dispatchEvent(new Event("play"));
+        this.dispatchEvent(new Event("pause"));
+        this.dispatchEvent(new Event("webkitpresentationmodechanged"));
+      },
+    );
+    const { audio, calls } = makeAudio();
+    const { pip, store } = setup(audio);
+    store.dispatch({ type: "add", minutes: 1 });
+    await pip.open(vi.fn());
+    const dispatch = vi.spyOn(store, "dispatch");
+    calls.length = 0;
+
+    pip.close();
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 
   it("does not exit an unrelated video's PiP", async () => {

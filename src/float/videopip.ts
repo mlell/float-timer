@@ -32,9 +32,9 @@ export interface VideoPipController {
   dispose(): void;
 }
 
-/** Audio provider used to prime completion playback during PiP entry. */
+/** Gesture-time unlock surface for completion playback. */
 export interface BeepSource {
-  /** Primes the shared media element; only effective inside a user gesture. */
+  /** Unlocks completion playback from the Float click or confirmed PiP controls. */
   unlock(): void;
 }
 
@@ -116,6 +116,7 @@ function bindSessionListeners(
   store: Store,
   render: (snapshot: Snapshot, force?: boolean) => void,
   getState: () => SessionState,
+  onUnlock: () => void,
   onLeave: () => void,
 ): () => void {
   const onPresentationChange = (): void => {
@@ -128,10 +129,14 @@ function bindSessionListeners(
   };
   // Preparation must not start the countdown; only entered PiP controls are timer actions.
   const onPlay = (): void => {
-    if (getState() === "in-pip") store.dispatch({ type: "start" });
+    if (getState() !== "in-pip") return;
+    onUnlock();
+    store.dispatch({ type: "start" });
   };
   const onPause = (): void => {
-    if (getState() === "in-pip") store.dispatch({ type: "pause" });
+    if (getState() !== "in-pip") return;
+    onUnlock();
+    store.dispatch({ type: "pause" });
   };
 
   let unsubscribe = (): void => undefined;
@@ -238,8 +243,9 @@ export class VideoPip implements VideoPipController {
     this.session = null;
     this.onClose = null;
     if (session === null) return;
-    this.exit(session.video);
     session.release();
+    // Safari may synchronously emit native controls while honoring this request.
+    this.exit(session.video);
   }
 
   private exit(video: PipVideo): void {
@@ -365,6 +371,7 @@ export class VideoPip implements VideoPipController {
           renderer.render(snapshot, force);
         },
         () => session.state,
+        () => this.audio?.unlock(),
         onLeave,
       );
       renderer.render(this.store.getSnapshot());
