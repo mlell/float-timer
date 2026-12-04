@@ -53,8 +53,20 @@ if (STANDALONE) {
     stampCommit(await readFile("index.html", "utf8")),
   );
   await copyFile("src/styles.css", "dist/styles.css");
+  await copyFile("icon.svg", "dist/icon.svg");
+  await copyFile("icon-192.png", "dist/icon-192.png");
+  await copyFile("icon-512.png", "dist/icon-512.png");
+  await copyFile("manifest.webmanifest", "dist/manifest.webmanifest");
   // A content-derived version keeps each cached shell consistent across releases.
-  const assets = ["index.html", "main.js", "styles.css"];
+  const assets = [
+    "index.html",
+    "main.js",
+    "styles.css",
+    "icon.svg",
+    "icon-192.png",
+    "icon-512.png",
+    "manifest.webmanifest",
+  ];
   const version = createHash("sha256");
   for (const asset of assets) {
     version.update(await readFile(`dist/${asset}`));
