@@ -59,7 +59,8 @@ type SessionState = "needs-playback" | "prepared" | "in-pip";
 
 interface Session {
   readonly video: PipVideo;
-  readonly release: () => void;
+  readonly stopObserving: () => void;
+  readonly releaseMedia: () => void;
   state: SessionState;
 }
 
@@ -243,9 +244,13 @@ export class VideoPip implements VideoPipController {
     this.session = null;
     this.onClose = null;
     if (session === null) return;
-    session.release();
-    // Safari may synchronously emit native controls while honoring this request.
-    this.exit(session.video);
+    session.stopObserving();
+    try {
+      // Keep the stream attached until both PiP APIs have accepted the exit request.
+      this.exit(session.video);
+    } finally {
+      session.releaseMedia();
+    }
   }
 
   private exit(video: PipVideo): void {
@@ -352,10 +357,10 @@ export class VideoPip implements VideoPipController {
     const session: Session = {
       video: media.video,
       state: "needs-playback",
-      release: () => {
+      stopObserving: () => {
         releaseListeners();
-        media.release();
       },
+      releaseMedia: media.release,
     };
     const onLeave = (): void => {
       const notify = this.onClose;
@@ -378,7 +383,8 @@ export class VideoPip implements VideoPipController {
       this.session = session;
       return session;
     } catch (error) {
-      session.release();
+      session.stopObserving();
+      session.releaseMedia();
       throw error;
     }
   }
